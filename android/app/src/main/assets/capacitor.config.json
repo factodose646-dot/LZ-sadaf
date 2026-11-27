@@ -1,0 +1,13 @@
+{
+	"appId": "com.lastzone.battleroyale",
+	"appName": "Last Zone",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https"
+	},
+	"android": {
+		"backgroundColor": "#0e1726",
+		"allowMixedContent": false,
+		"captureInput": true
+	}
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Last Zone</string>
+    <string name="title_activity_main">Last Zone</string>
+    <string name="package_name">com.lastzone.battleroyale</string>
+    <string name="custom_url_scheme">com.lastzone.battleroyale</string>
+</resources>

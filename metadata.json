@@ -1,0 +1,6 @@
+{
+  "name": "Last Zone",
+  "description": "Offline 3D battle royale mobile game foundation built with Vite and Three.js.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
