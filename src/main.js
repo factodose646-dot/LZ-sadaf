@@ -931,6 +931,14 @@ function init() {
     },
     onFps(fps) {
       hud.setFps(fps);
+      if (
+        !mainMenu?.isVisible() &&
+        sceneManager &&
+        !isWorldHeldForIntro &&
+        !hud.isVictoryVideoActive()
+      ) {
+        rendererCtx.adaptResolution(fps);
+      }
     },
   });
 
