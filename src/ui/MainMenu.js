@@ -264,7 +264,6 @@ export function createMainMenu(
   const bgImg = /** @type {HTMLImageElement} */ (root.querySelector('.js-lobby-bg-img'));
 
   let disposed = false;
-  let triedPngFallback = false;
   let bgReady = false;
   /** @type {(() => void) | null} */
   let resolveReady = null;
@@ -304,11 +303,6 @@ export function createMainMenu(
 
   const onBgError = () => {
     if (disposed) return;
-    if (!triedPngFallback) {
-      triedPngFallback = true;
-      bgImg.src = 'ui/lobby-bg.png';
-      return;
-    }
     root.classList.add('is-bg-fallback');
     markReady();
   };
