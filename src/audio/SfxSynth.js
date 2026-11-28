@@ -358,76 +358,169 @@ function synthImpact(sr, rng, type) {
   return out;
 }
 
+/**
+ * Adds a pitched "body" thump (boot / ground impact) with a fast downward pitch sweep.
+ * @param {Float32Array} out
+ * @param {number} sr
+ * @param {number} t0 start time (s)
+ * @param {number} f0 base frequency (Hz)
+ * @param {number} amp
+ * @param {number} decay exp decay rate (1/s)
+ */
+function addThump(out, sr, t0, f0, amp, decay) {
+  const start = Math.floor(t0 * sr);
+  let phase = 0;
+  for (let i = start; i < out.length; i += 1) {
+    const t = (i - start) / sr;
+    const env = Math.min(1, t / 0.003) * Math.exp(-t * decay);
+    if (env < 0.002) break;
+    const freq = f0 * (1 + 0.7 * Math.exp(-t * 38));
+    phase += (2 * Math.PI * freq) / sr;
+    out[i] += Math.sin(phase) * env * amp;
+  }
+}
+
+/**
+ * Adds a short decaying noise burst (impact "click" / texture) at time t0.
+ * @param {Float32Array} out
+ * @param {number} sr
+ * @param {() => number} rng
+ * @param {number} t0
+ * @param {number} dur
+ * @param {number} amp
+ * @param {number} decay
+ * @param {number} [attack=0.002]
+ */
+function addNoiseBurst(out, sr, rng, t0, dur, amp, decay, attack = 0.002) {
+  const start = Math.floor(t0 * sr);
+  const n = Math.floor(dur * sr);
+  for (let k = 0; k < n && start + k < out.length; k += 1) {
+    const t = k / sr;
+    const env = Math.min(1, t / attack) * Math.exp(-t * decay);
+    out[start + k] += (rng() * 2 - 1) * env * amp;
+  }
+}
+
+/**
+ * Scatters tiny noise grains (gravel / sand / dry-grass crackle) over a time window.
+ * @param {Float32Array} out
+ * @param {number} sr
+ * @param {() => number} rng
+ * @param {number} t0
+ * @param {number} t1
+ * @param {number} count
+ * @param {number} amp
+ */
+function addGrains(out, sr, rng, t0, t1, count, amp) {
+  for (let g = 0; g < count; g += 1) {
+    // Bias grains toward the start of the window so the crunch fades naturally.
+    const u = Math.pow(rng(), 1.5);
+    const t = t0 + (t1 - t0) * u;
+    const a = amp * (0.35 + rng() * 0.65) * (1 - u * 0.55);
+    addNoiseBurst(out, sr, rng, t, 0.003 + rng() * 0.004, a, 700 + rng() * 500, 0.0004);
+  }
+}
+
+/**
+ * Soft boot footstep: heel strike followed by toe/sole contact, with a
+ * surface-specific texture layer. Output is band-limited so it stays
+ * audible on phone speakers without muddy sub-bass.
+ * @param {number} sr
+ * @param {() => number} rng
+ * @param {'grass'|'sand'|'dirt'|'wood'|'water'} surface
+ * @returns {Float32Array}
+ */
 function synthFootstep(sr, rng, surface) {
-  const pitch = 0.92 + rng() * 0.16;
+  const pitch = 0.9 + rng() * 0.2;
+  const toeGap = 0.052 + rng() * 0.02;
+  const lenSec = surface === 'water' ? 0.36 : surface === 'sand' ? 0.24 : 0.2;
+  const out = new Float32Array(Math.floor(sr * lenSec));
+
   if (surface === 'grass') {
-    const len = Math.floor(sr * 0.12);
-    const out = new Float32Array(len);
-    for (let i = 0; i < len; i += 1) {
-      const t = i / sr;
-      const env = Math.sin(Math.min(1, t / 0.015) * Math.PI * 0.5) * Math.exp(-t * 28);
-      out[i] = (rng() * 2 - 1) * env;
+    // Soft boot thump + brush of blades
+    addThump(out, sr, 0, 125 * pitch, 0.72, 38);
+    addThump(out, sr, toeGap, 150 * pitch, 0.34, 46);
+    const swish = new Float32Array(out.length);
+    addNoiseBurst(swish, sr, rng, 0.004, 0.16, 0.7, 17, 0.012);
+    addNoiseBurst(swish, sr, rng, toeGap, 0.1, 0.4, 24, 0.01);
+    applyBiquad(swish, sr, 'bandpass', 1500 * pitch, 0.6);
+    applyBiquad(swish, sr, 'highpass', 450, 0.7);
+    const crackle = new Float32Array(out.length);
+    addGrains(crackle, sr, rng, 0.005, 0.15, 16, 0.5);
+    applyBiquad(crackle, sr, 'highpass', 3200, 0.7);
+    for (let i = 0; i < out.length; i += 1) out[i] += swish[i] * 0.6 + crackle[i] * 0.16;
+  } else if (surface === 'sand') {
+    // Muffled thump + granular crunch
+    addThump(out, sr, 0, 105 * pitch, 0.42, 42);
+    addThump(out, sr, toeGap, 120 * pitch, 0.2, 48);
+    const grit = new Float32Array(out.length);
+    addGrains(grit, sr, rng, 0.004, 0.17, 46, 0.7);
+    addGrains(grit, sr, rng, toeGap, toeGap + 0.1, 24, 0.5);
+    applyBiquad(grit, sr, 'bandpass', 2300 * pitch, 0.6);
+    applyBiquad(grit, sr, 'highpass', 1000, 0.7);
+    const hiss = new Float32Array(out.length);
+    addNoiseBurst(hiss, sr, rng, 0.005, 0.18, 0.5, 15, 0.015);
+    applyBiquad(hiss, sr, 'bandpass', 1800, 0.5);
+    for (let i = 0; i < out.length; i += 1) out[i] += grit[i] * 0.85 + hiss[i] * 0.3;
+  } else if (surface === 'dirt') {
+    // Solid thump + gravelly grit
+    addThump(out, sr, 0, 138 * pitch, 0.7, 34);
+    addThump(out, sr, toeGap, 165 * pitch, 0.3, 44);
+    const tap = new Float32Array(out.length);
+    addNoiseBurst(tap, sr, rng, 0, 0.05, 0.9, 60, 0.0006);
+    addNoiseBurst(tap, sr, rng, toeGap, 0.04, 0.45, 70, 0.0006);
+    applyBiquad(tap, sr, 'lowpass', 1900, 0.7);
+    const grit = new Float32Array(out.length);
+    addGrains(grit, sr, rng, 0.004, 0.12, 20, 0.7);
+    applyBiquad(grit, sr, 'bandpass', 1700 * pitch, 0.7);
+    applyBiquad(grit, sr, 'highpass', 800, 0.7);
+    for (let i = 0; i < out.length; i += 1) out[i] += tap[i] * 0.5 + grit[i] * 0.55;
+  } else if (surface === 'wood') {
+    // Hollow knock with resonant modes + heel click
+    const modes = [
+      { f: 165, a: 0.62, d: 26 },
+      { f: 292, a: 0.38, d: 38 },
+      { f: 468, a: 0.2, d: 56 },
+    ];
+    for (let m = 0; m < modes.length; m += 1) {
+      const mode = modes[m];
+      addThump(out, sr, 0, mode.f * pitch * 0.9, mode.a, mode.d);
+      addThump(out, sr, toeGap, mode.f * pitch * 0.96, mode.a * 0.55, mode.d + 6);
     }
-    applyBiquad(out, sr, 'bandpass', 1200 * pitch, 0.65);
-    normalizeBuffer(out, 0.68);
-    return out;
+    const click = new Float32Array(out.length);
+    addNoiseBurst(click, sr, rng, 0, 0.02, 0.9, 150, 0.0004);
+    addNoiseBurst(click, sr, rng, toeGap, 0.015, 0.45, 170, 0.0004);
+    applyBiquad(click, sr, 'bandpass', 2100, 0.8);
+    for (let i = 0; i < out.length; i += 1) out[i] = out[i] * 0.8 + click[i] * 0.5;
+  } else {
+    // Water: wet slap + rising bubble plinks
+    addThump(out, sr, 0, 150 * pitch, 0.32, 30);
+    const splash = new Float32Array(out.length);
+    addNoiseBurst(splash, sr, rng, 0.002, 0.3, 0.9, 11, 0.006);
+    applyBiquad(splash, sr, 'bandpass', 1900 * pitch, 0.5);
+    applyBiquad(splash, sr, 'highpass', 600, 0.7);
+    for (let i = 0; i < out.length; i += 1) out[i] += splash[i] * 0.7;
+    const bubbles = 6 + Math.floor(rng() * 4);
+    for (let b = 0; b < bubbles; b += 1) {
+      const t0 = 0.02 + Math.pow(rng(), 1.3) * 0.24;
+      const f0 = 420 + rng() * 800;
+      const dur = 0.02 + rng() * 0.03;
+      const start = Math.floor(t0 * sr);
+      const n = Math.floor(dur * sr);
+      const amp = 0.16 + rng() * 0.16;
+      let phase = 0;
+      for (let k = 0; k < n && start + k < out.length; k += 1) {
+        const t = k / sr;
+        phase += (2 * Math.PI * f0 * (1 + 2.2 * t)) / sr;
+        out[start + k] += Math.sin(phase) * Math.exp(-t * 70) * amp;
+      }
+    }
   }
 
-  if (surface === 'sand') {
-    const len = Math.floor(sr * 0.16);
-    const out = new Float32Array(len);
-    for (let i = 0; i < len; i += 1) {
-      const t = i / sr;
-      const env = Math.sin(Math.min(1, t / 0.025) * Math.PI * 0.5) * Math.exp(-t * 19);
-      out[i] = (rng() * 2 - 1) * env;
-    }
-    applyBiquad(out, sr, 'bandpass', 2400 * pitch, 0.75);
-    normalizeBuffer(out, 0.72);
-    return out;
-  }
-
-  if (surface === 'dirt') {
-    const len = Math.floor(sr * 0.13);
-    const out = new Float32Array(len);
-    const grit = new Float32Array(len);
-    for (let i = 0; i < len; i += 1) {
-      const t = i / sr;
-      out[i] = Math.sin(2 * Math.PI * (95 * pitch * Math.exp(-t * 20)) * t) * Math.exp(-t * 34);
-      grit[i] = (rng() * 2 - 1) * Math.exp(-t * 32);
-    }
-    applyBiquad(grit, sr, 'bandpass', 1450 * pitch, 0.9);
-    for (let i = 0; i < len; i += 1) out[i] = out[i] * 0.55 + grit[i] * 0.7;
-    normalizeBuffer(out, 0.74);
-    return out;
-  }
-
-  if (surface === 'wood') {
-    const len = Math.floor(sr * 0.14);
-    const out = new Float32Array(len);
-    for (let i = 0; i < len; i += 1) {
-      const t = i / sr;
-      out[i] =
-        (Math.sin(2 * Math.PI * 195 * pitch * t) * 0.65 +
-          Math.sin(2 * Math.PI * 395 * pitch * t) * 0.35 +
-          (rng() * 2 - 1) * 0.25) *
-        Math.exp(-t * 32);
-    }
-    applyBiquad(out, sr, 'lowpass', 1800, 0.8);
-    normalizeBuffer(out, 0.78);
-    return out;
-  }
-
-  // water splash
-  const len = Math.floor(sr * 0.26);
-  const out = new Float32Array(len);
-  for (let i = 0; i < len; i += 1) {
-    const t = i / sr;
-    const main = Math.exp(-t * 14);
-    const droplets = rng() > 0.96 ? 1.7 : 1.0;
-    out[i] = (rng() * 2 - 1) * main * droplets;
-  }
-  applyBiquad(out, sr, 'bandpass', 1750 * pitch, 0.55);
-  normalizeBuffer(out, 0.78);
+  // Remove sub-bass mud (phone speakers can't reproduce it anyway) and tame harsh top end.
+  applyBiquad(out, sr, 'highpass', 75, 0.7);
+  applyBiquad(out, sr, 'lowpass', surface === 'wood' ? 5200 : 7500, 0.7);
+  normalizeBuffer(out, surface === 'sand' || surface === 'grass' ? 0.66 : 0.72);
   return out;
 }
 
@@ -902,11 +995,11 @@ export function buildProceduralSfxBank(createBuffer, sampleRate = 44100) {
   });
 
   // 3. Footsteps & Movement
-  register('footstep_grass', 4, () => synthFootstep(sr, rng, 'grass'));
-  register('footstep_sand', 4, () => synthFootstep(sr, rng, 'sand'));
-  register('footstep_dirt', 4, () => synthFootstep(sr, rng, 'dirt'));
-  register('footstep_wood', 4, () => synthFootstep(sr, rng, 'wood'));
-  register('footstep_water', 4, () => synthFootstep(sr, rng, 'water'));
+  register('footstep_grass', 6, () => synthFootstep(sr, rng, 'grass'));
+  register('footstep_sand', 6, () => synthFootstep(sr, rng, 'sand'));
+  register('footstep_dirt', 6, () => synthFootstep(sr, rng, 'dirt'));
+  register('footstep_wood', 6, () => synthFootstep(sr, rng, 'wood'));
+  register('footstep_water', 6, () => synthFootstep(sr, rng, 'water'));
 
   register('land_thud', 3, () => {
     const len = Math.floor(sr * 0.25);

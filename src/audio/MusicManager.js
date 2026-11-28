@@ -524,6 +524,7 @@ export class MusicManager {
     this.tracks = new Map();
     /** @type {Map<string, AudioBuffer>} */
     this.overrideBuffers = new Map();
+    this._prewarmTimer = 0;
 
     /** @type {Array<{ slotGain: GainNode, combatGain: GainNode, baseSrc: AudioBufferSourceNode | null, combatSrc: AudioBufferSourceNode | null, fadeStopTime: number }>} */
     this.slots = [];
@@ -606,23 +607,10 @@ export class MusicManager {
     this.ctx = ctx;
     this.outputBus = musicBus;
 
-    for (let i = 0; i < MUSIC_TRACK_IDS.length; i += 1) {
-      const id = MUSIC_TRACK_IDS[i];
-      const rendered = renderSequencerTrack(
-        (ch, len, sr) => ctx.createBuffer(ch, len, sr),
-        ctx.sampleRate,
-        SEQUENCER_TRACKS[id]
-      );
-      const override = this.overrideBuffers.get(`music_${id}`);
-      if (override) {
-        rendered.baseBuffer = override;
-      }
-      const combatOverride = this.overrideBuffers.get('music_combat_layer');
-      if (combatOverride && rendered.combatBuffer) {
-        rendered.combatBuffer = combatOverride;
-      }
-      this.tracks.set(id, rendered);
-    }
+    // Render only the starting track now. Rendering all 7 procedural tracks here froze the
+    // main thread for seconds on phones at the first tap; the rest are rendered lazily
+    // (on demand in setTrack) and pre-warmed one at a time while the lobby is idle.
+    this._ensureTrack(this.currentTrackId || 'menu');
 
     // Dual reusable cross-fade track buses (zero per-frame GainNode allocations)
     for (let i = 0; i < 2; i += 1) {
@@ -647,6 +635,56 @@ export class MusicManager {
     const initialTrack = this.currentTrackId || 'menu';
     this.currentTrackId = null;
     this.setTrack(initialTrack, true);
+    this._schedulePrewarm();
+  }
+
+  /**
+   * Renders (once) and caches a procedural music track, applying any file overrides.
+   * @param {string} id
+   * @returns {{ baseBuffer: AudioBuffer, combatBuffer: AudioBuffer | null } | null}
+   */
+  _ensureTrack(id) {
+    const cached = this.tracks.get(id);
+    if (cached) return cached;
+    const def = SEQUENCER_TRACKS[id];
+    if (!def || !this.ctx || this.disposed) return null;
+    const ctx = this.ctx;
+    const rendered = renderSequencerTrack(
+      (ch, len, sr) => ctx.createBuffer(ch, len, sr),
+      ctx.sampleRate,
+      def
+    );
+    const override = this.overrideBuffers.get(`music_${id}`);
+    if (override) {
+      rendered.baseBuffer = override;
+    }
+    const combatOverride = this.overrideBuffers.get('music_combat_layer');
+    if (combatOverride && rendered.combatBuffer) {
+      rendered.combatBuffer = combatOverride;
+    }
+    this.tracks.set(id, rendered);
+    return rendered;
+  }
+
+  /**
+   * Pre-renders the remaining tracks one at a time with gaps in between so no single
+   * frame has to absorb the whole synthesis cost.
+   */
+  _schedulePrewarm() {
+    const order = ['plane', 'calm', 'combat', 'final_zone', 'victory', 'defeat', 'menu'];
+    const queue = order.filter((id) => !this.tracks.has(id));
+    const step = () => {
+      this._prewarmTimer = 0;
+      if (this.disposed || !this.ctx) return;
+      const id = queue.shift();
+      if (!id) return;
+      this._ensureTrack(id);
+      if (queue.length > 0) {
+        this._prewarmTimer = window.setTimeout(step, 1500);
+      }
+    };
+    window.clearTimeout(this._prewarmTimer);
+    this._prewarmTimer = window.setTimeout(step, 3000);
   }
 
   /**
@@ -730,7 +768,7 @@ export class MusicManager {
 
     if (!this.initialized || !this.ctx || this.slots.length < 2) return;
 
-    const entry = this.tracks.get(trackId);
+    const entry = this._ensureTrack(trackId);
     if (!entry) return;
 
     const now = this.ctx.currentTime;
@@ -907,6 +945,8 @@ export class MusicManager {
       }
     }
     this.slots = [];
+    window.clearTimeout(this._prewarmTimer);
+    this._prewarmTimer = 0;
     this.tracks.clear();
     this.overrideBuffers.clear();
     this.ctx = null;
