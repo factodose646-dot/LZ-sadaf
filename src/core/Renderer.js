@@ -53,15 +53,24 @@ export function createRenderer(container, onResize, { antialias = true } = {}) {
     (window.matchMedia?.('(pointer: coarse)').matches ||
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
 
-  let maxPixelRatio = isMobileDevice ? 1.25 : 1.35;
+  let maxPixelRatio = isMobileDevice ? 1.0 : 1.35;
   let shadowUpdateInterval = 1;
   let shadowFrameCounter = 0;
   let appliedPresetId = null;
   let curWidth = 1;
   let curHeight = 1;
 
+  // Adaptive resolution: scales the pixel ratio down when FPS stays low during gameplay
+  // and slowly restores it when FPS is healthy again.
+  const ADAPT_MIN_SCALE = 0.6;
+  let adaptiveScale = 1;
+  let lowFpsStreak = 0;
+  let highFpsStreak = 0;
+
   const getEffectivePixelRatio = () =>
-    isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxPixelRatio);
+    isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, maxPixelRatio) * adaptiveScale;
 
   const applyPixelRatio = () => {
     const ratio = getEffectivePixelRatio();
@@ -127,6 +136,10 @@ export function createRenderer(container, onResize, { antialias = true } = {}) {
       appliedPresetId = cfg.id;
 
       const prevMaxRatio = maxPixelRatio;
+      const prevAdaptiveScale = adaptiveScale;
+      adaptiveScale = 1;
+      lowFpsStreak = 0;
+      highFpsStreak = 0;
       maxPixelRatio = isMobileDevice
         ? (cfg.mobileMaxPixelRatio ?? cfg.maxPixelRatio)
         : cfg.maxPixelRatio;
@@ -147,8 +160,38 @@ export function createRenderer(container, onResize, { antialias = true } = {}) {
         renderer.shadowMap.needsUpdate = false;
       }
 
-      if (maxPixelRatio !== prevMaxRatio) {
+      if (maxPixelRatio !== prevMaxRatio || prevAdaptiveScale !== adaptiveScale) {
         syncSize();
+      }
+    },
+
+    /**
+     * Call with the smoothed FPS while a match is being rendered. Lowers the render
+     * resolution in small steps on sustained low FPS and restores it when FPS recovers.
+     * @param {number} fps
+     */
+    adaptResolution(fps) {
+      if (isSoftwareGl || !Number.isFinite(fps) || fps <= 0) return;
+
+      if (fps < 40) {
+        lowFpsStreak += 1;
+        highFpsStreak = 0;
+        if (lowFpsStreak >= 2 && adaptiveScale > ADAPT_MIN_SCALE) {
+          lowFpsStreak = 0;
+          adaptiveScale = Math.max(ADAPT_MIN_SCALE, +(adaptiveScale - 0.1).toFixed(2));
+          syncSize();
+        }
+      } else if (fps >= 56) {
+        highFpsStreak += 1;
+        lowFpsStreak = 0;
+        if (highFpsStreak >= 8 && adaptiveScale < 1) {
+          highFpsStreak = 0;
+          adaptiveScale = Math.min(1, +(adaptiveScale + 0.05).toFixed(2));
+          syncSize();
+        }
+      } else {
+        lowFpsStreak = 0;
+        highFpsStreak = 0;
       }
     },
 
