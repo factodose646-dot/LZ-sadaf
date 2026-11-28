@@ -13,7 +13,7 @@ export const MAPS = {
     subtitle: 'Tropical Island',
     badgeText: '20 Players',
     shortBadge: '20P',
-    previewImage: 'ui/map-island.jpg',
+    previewImage: 'ui/map-island.webp',
     type: 'procedural',
     dimensionsLabel: '400 x 400',
     totalPlayers: 20,
